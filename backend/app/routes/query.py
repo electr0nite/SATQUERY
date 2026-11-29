@@ -31,7 +31,7 @@ async def query_satellite_intelligence(request: QueryRequest) -> QueryResponse:
     output = analyze(intent, loc, weather)
 
     # Merge parser highlights with analysis highlights
-    all_highlights = list(set(intent.highlights + output.highlights))
+    all_highlights = list(dict.fromkeys(intent.highlights + output.highlights))
 
     recent_query = RecentQuery(
         id=str(uuid4()),

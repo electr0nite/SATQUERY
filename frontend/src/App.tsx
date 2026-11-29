@@ -42,6 +42,7 @@ const App = () => {
   const [question, setQuestion] = useState("");
   const [isAnalyzingRS, setIsAnalyzingRS] = useState(false);
   const [isCapturingMap, setIsCapturingMap] = useState(false);
+  const [rsError, setRsError] = useState<string | null>(null);
   const leafletMapRef = useRef<LeafletMap | null>(null);
 
   // Center Viewport Mode: "map" | "before_after" | "change_map" (Section 30 of masterprompt.md)
@@ -166,15 +167,8 @@ const App = () => {
       let activeImage1 = overrideImage1 !== undefined ? overrideImage1 : image1;
       const activeImage2 = overrideImage2 !== undefined ? overrideImage2 : image2;
 
-      // Auto-capture current map view if no image is uploaded/selected
-      if (!activeImage1 && analysisMode !== "optical_sar") {
-        setIsCapturingMap(true);
-        activeImage1 = await captureMapSnapshotItem();
-        if (activeImage1) {
-          setImage1(activeImage1);
-        }
-        setIsCapturingMap(false);
-      }
+      // Without a selected image, let the backend resolve the question's location
+      // before acquiring imagery. Explicit captures remain available from the map.
 
       const queryText = (
         customQuery ||
@@ -182,19 +176,17 @@ const App = () => {
         satQuery.input ||
         "Analyze remote-sensing land cover, building structures, and water bodies in this selected satellite image."
       ).trim();
+      setRsError(null);
       setIsAnalyzingRS(true);
 
       try {
-        const inPlaceMatch = queryText.match(/\b(?:in|at|near|for|around)\s+([A-Za-z\s]+?)(?:\?|$|\.|\,)/i);
-        const targetLocName =
-          (inPlaceMatch && inPlaceMatch[1]?.trim()) ||
-          activeImage1?.source ||
-          satQuery.location?.displayName ||
-          "India";
+        const targetLocName = satQuery.location?.displayName || "India";
 
-        // Concurrently dispatch query to agent controller for comprehensive synthesis
-        satQuery.runQuery(queryText, targetLocName).catch(() => {});
-
+        await satQuery.runQuery(queryText, targetLocName);
+        if (/\b(weather|temperature|climate|rainfall|rain|humidity|wind|cloud)\b/i.test(queryText)) {
+          setRsResult(null);
+          return;
+        }
         const result = await submitRemoteSensingAnalysis({
           question: queryText,
           analysis_mode: analysisMode,
@@ -204,11 +196,14 @@ const App = () => {
         });
 
         // Update local state with real model output & active images
-        setRsResult({
-          ...result,
-          image_1: activeImage1,
-          image_2: activeImage2,
-        });
+        const captured = result.image_1;
+        const displayedImage = activeImage1 || (captured?.thumbnail ? {
+          ...captured,
+          file: dataUrlToFile(captured.thumbnail, captured.filename),
+          previewUrl: captured.thumbnail,
+          source: "Satellite imagery provider",
+        } : null);
+        setRsResult({ ...result, image_1: displayedImage, image_2: activeImage2 });
 
         // Synchronize satQuery state cleanly
         if (result.location) {
@@ -226,9 +221,7 @@ const App = () => {
             activeLayers: (statsObj.activeLayers as any) || prev.activeLayers,
           }));
         }
-        if (result.detailed_report) {
-          satQuery.setDetailedReport(result.detailed_report);
-        }
+        satQuery.setDetailedReport(result.detailed_report || undefined);
 
         // Auto-highlight first found feature on map if available
         if (result.grounding_boxes && result.grounding_boxes.length > 0) {
@@ -236,6 +229,8 @@ const App = () => {
         }
       } catch (err) {
         console.error("Remote Sensing Analysis error:", err);
+        setRsError(err instanceof Error ? err.message : "Analysis failed. Please retry.");
+        setRsResult(null);
       } finally {
         setIsAnalyzingRS(false);
       }
@@ -313,6 +308,7 @@ const App = () => {
         }
       } catch (err) {
         console.error("Failed to search and capture map:", err);
+        setRsError(err instanceof Error ? err.message : "Satellite capture failed.");
       } finally {
         setIsCapturingMap(false);
       }
@@ -336,7 +332,9 @@ const App = () => {
       setIsCapturingMap(true);
       try {
         const info = await captureMapSnapshotItem();
+        if (!info) setRsError("Map capture failed. Upload an image or retry.");
         if (info) {
+          setRsError(null);
           setActiveTab("ask");
           if (!question.trim()) {
             const placeName = satQuery.location?.displayName || "this area";
@@ -525,7 +523,7 @@ const App = () => {
           highlights={satQuery.highlights}
           suggestions={satQuery.suggestedQueries}
           isProcessing={isAnalyzingRS || satQuery.isProcessing}
-          error={satQuery.error}
+          error={rsError || satQuery.error}
           onSelectSuggestion={(q) => {
             setQuestion(q);
             setAnalysisMode("single_image");

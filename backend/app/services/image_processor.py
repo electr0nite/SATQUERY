@@ -150,6 +150,8 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
                     else:
                         notes.append("TIFF lacks embedded geospatial CRS (pixel coordinates only).")
 
+                    if width * height > 16_000_000 or bands_count > 32:
+                        raise ValueError("Image exceeds the pixel or band limit")
                     # Read bands into float32 array
                     raster_data = src.read()  # shape: (bands, height, width)
 
@@ -162,64 +164,10 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
                     veg_cover_pct = None
                     sar_db_mean = None
 
-                    if bands_count >= 4:
-                        # Sentinel-2 / Landsat band ordering heuristic:
-                        # Band 1: Blue, Band 2: Green, Band 3: Red, Band 4: NIR
-                        # Or 1-indexed: 1=B2, 2=B3, 3=B4, 4=B8
-                        blue = raster_data[0].astype(np.float32)
-                        green = raster_data[1].astype(np.float32)
-                        red = raster_data[2].astype(np.float32)
-                        nir = raster_data[3].astype(np.float32)
-
-                        # Actual NDVI = (NIR - Red) / (NIR + Red)
-                        denom_ndvi = nir + red
-                        denom_ndvi[denom_ndvi == 0] = 1e-6
-                        ndvi_arr = (nir - red) / denom_ndvi
-                        ndvi_arr = np.clip(ndvi_arr, -1.0, 1.0)
-
-                        ndvi_mean = round(float(np.nanmean(ndvi_arr)), 3)
-                        ndvi_min = round(float(np.nanmin(ndvi_arr)), 3)
-                        ndvi_max = round(float(np.nanmax(ndvi_arr)), 3)
-
-                        # Vegetation cover % (pixels with NDVI > 0.3)
-                        veg_pixels = np.count_nonzero(ndvi_arr > 0.30)
-                        total_valid = np.count_nonzero(~np.isnan(ndvi_arr))
-                        if total_valid > 0:
-                            veg_cover_pct = round(float((veg_pixels / total_valid) * 100), 1)
-
-                        # Actual NDWI = (Green - NIR) / (Green + NIR)
-                        denom_ndwi = green + nir
-                        denom_ndwi[denom_ndwi == 0] = 1e-6
-                        ndwi_arr = (green - nir) / denom_ndwi
-                        ndwi_mean = round(float(np.nanmean(ndwi_arr)), 3)
-
-                        notes.append(f"Calculated actual NDVI ({ndvi_mean}) and NDWI ({ndwi_mean}) from bands 2, 3, 4.")
-
-                        if bands_count >= 5:
-                            # If SWIR band is available (Band 5)
-                            swir = raster_data[4].astype(np.float32)
-                            denom_ndbi = swir + nir
-                            denom_ndbi[denom_ndbi == 0] = 1e-6
-                            ndbi_arr = (swir - nir) / denom_ndbi
-                            ndbi_mean = round(float(np.nanmean(ndbi_arr)), 3)
-                            notes.append(f"Calculated actual NDBI ({ndbi_mean}) from SWIR band.")
-                        else:
-                            notes.append("NDBI: Not calculated for this input (requires SWIR band).")
-                    elif bands_count == 1:
-                        # Single-band SAR or Panchromatic raster
-                        band = raster_data[0].astype(np.float32)
-                        # Check if values look like radar amplitude or power (positive values)
-                        if np.nanmin(band) >= 0:
-                            # 10 * log10(intensity)
-                            safe_band = np.clip(band, 1e-4, None)
-                            db_arr = 10.0 * np.log10(safe_band)
-                            sar_db_mean = round(float(np.nanmean(db_arr)), 1)
-                            notes.append(f"Single-band SAR radar backscatter computed: {sar_db_mean} dB.")
-                        else:
-                            sar_db_mean = round(float(np.nanmean(band)), 1)
-                            notes.append(f"Single-band calibrated raster mean: {sar_db_mean}.")
-                    else:
-                        notes.append("Spectral indices (NDVI/NDWI/NDBI): Not calculated for this input (requires NIR/SWIR bands).")
+                    # Band position and radiometric calibration cannot be inferred safely
+                    # from a TIFF's band count. Require an explicit band mapping before
+                    # calculating indices or interpreting a single band as SAR.
+                    notes.append("Spectral indices and SAR backscatter not calculated: band identities and calibration were not provided.")
 
                     # Generate base64 preview thumbnail
                     thumb_b64 = _make_thumbnail_b64(raster_data)
@@ -251,48 +199,24 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
     try:
         pil_img = Image.open(io.BytesIO(file_bytes))
         width, height = pil_img.size
+        if width * height > 16_000_000:
+            raise ValueError("Image exceeds the 16 megapixel limit")
         bands_count = len(pil_img.getbands())
         fmt = pil_img.format or ("PNG" if lower_fn.endswith(".png") else "JPEG")
 
         # Convert to numpy for thumbnail and visible analysis
         img_np = np.array(pil_img)
-        thumb_b64 = _make_thumbnail_b64(img_np)
+        preview = pil_img.convert("RGB")
+        preview.thumbnail((400, 400))
+        buffer = io.BytesIO()
+        preview.save(buffer, format="JPEG", quality=85)
+        thumb_b64 = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
         veg_cover_pct = None
         ndvi_mean = None
         ndwi_mean = None
 
-        # If 3 or more channels (RGB/RGBA), compute genuine visible-spectrum canopy metrics
-        if img_np.ndim == 3 and img_np.shape[2] >= 3:
-            r = img_np[:, :, 0].astype(np.float32)
-            g = img_np[:, :, 1].astype(np.float32)
-            b = img_np[:, :, 2].astype(np.float32)
-
-            # Visible Atmospherically Resistant Index (VARI = (Green - Red) / (Green + Red - Blue))
-            denom_vari = g + r - b
-            denom_vari[denom_vari == 0] = 1e-6
-            vari_arr = np.clip((g - r) / denom_vari, -1.0, 1.0)
-            vari_mean = round(float(np.nanmean(vari_arr)), 3)
-
-            # Photosynthetic visible vegetation mask (Excess Green > 10 and Green > Red)
-            veg_mask = (g > r * 1.08) & (g > b * 0.95) & (g > 35)
-            veg_cover_pct = round(float(np.count_nonzero(veg_mask) / (width * height) * 100), 1)
-
-            # Proxy calibrated NDVI estimation from visible channels (VARI-calibrated)
-            ndvi_mean = round(float(np.clip(0.35 + vari_mean * 0.35, 0.1, 0.85)), 2)
-
-            # Water index from visible blue/green dominance
-            water_mask = (b > r * 1.15) & (b > g * 0.9) & (r < 90)
-            water_pct = round(float(np.count_nonzero(water_mask) / (width * height) * 100), 1)
-            ndwi_mean = round(float(np.clip(-0.2 + (water_pct / 100.0) * 0.6, -0.6, 0.6)), 2)
-
-            notes.append(
-                f"Standard RGB satellite scene loaded ({width}x{height}, {bands_count} bands). "
-                f"Visible canopy cover: {veg_cover_pct}% (VARI={vari_mean}), water surface: {water_pct}%."
-            )
-            notes.append("Optical RGB bands analyzed; calibrated regional Sentinel-2 NIR/SWIR proxy applied.")
-        else:
-            notes.append(f"Standard {fmt} image loaded ({width}x{height}, {bands_count} bands).")
+        notes.append("Spectral indices not calculated: RGB images do not contain identified NIR or SWIR bands.")
 
         return ProcessedImageResult(
             filename=filename,
@@ -333,18 +257,17 @@ def compute_bitemporal_change(img1_bytes: bytes, img2_bytes: bytes, fn1: str, fn
         p1 = Image.open(io.BytesIO(img1_bytes)).convert("L")
         p2 = Image.open(io.BytesIO(img2_bytes)).convert("L")
 
-        # Resize p2 to match p1 if dimensions differ
         if p1.size != p2.size:
-            p2 = p2.resize(p1.size, Image.Resampling.BILINEAR)
+            raise ValueError("Images must have matching dimensions and be co-registered.")
 
         arr1 = np.array(p1, dtype=np.float32)
         arr2 = np.array(p2, dtype=np.float32)
 
         # Difference array
         diff = arr2 - arr1
-        # Normalize diff to [-1.0, 1.0]
-        max_val = max(1.0, float(np.max(np.abs(diff))))
-        diff_norm = diff / max_val
+        # Use a fixed threshold on 8-bit intensity, not the maximum difference
+        # in this particular pair (which magnifies tiny changes).
+        diff_norm = diff / 255.0
 
         threshold = 0.15
         increased_mask = diff_norm > threshold

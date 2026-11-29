@@ -7,4 +7,4 @@ services:
     plan: free
     envVars:
       - key: MAPPLS_KEY
-        value: blxdfrmzcqmrmwomxwfkbmarrnmxmwgbrgii
+        sync: false

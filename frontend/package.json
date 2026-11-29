@@ -18,7 +18,6 @@
     "react-dom": "^19.1.0",
     "react-leaflet": "^5.0.0",
     "recharts": "^2.15.0",
-    "satquery-ai": "file:..",
     "typescript": "^5.8.0",
     "vite": "^6.0.11"
   },

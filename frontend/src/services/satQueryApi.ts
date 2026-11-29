@@ -19,8 +19,7 @@ import type {
   WeatherData,
 } from "../types/satquery";
 const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  (import.meta.env.PROD ? "https://satquery-backend-9uys.onrender.com" : "");
+  import.meta.env.VITE_API_URL || "";
 
 export class SatQueryApiError extends Error {
   constructor(message: string) {
@@ -141,16 +140,12 @@ export const fetchBigEarthNetPatchDetail = async (patchId: string): Promise<BigE
 
 const adaptBackendResponse = (response: BackendQueryResponse): QueryResponse => {
   const intent = toFrontendIntent(response.recentQueries[0]?.intent);
-  const metrics: AnalysisMetric[] = [
-    { label: "Water Bodies", value: `${response.analysis.waterBodies} detected`, tone: "water" },
-    { label: "Vegetation Cover", value: `${response.analysis.vegetationCover}%`, tone: "vegetation" },
-    { label: "Built-up Area", value: `${response.analysis.builtUpArea}%`, tone: "built" },
-    {
-      label: "Vegetation Change",
-      value: `${response.analysis.vegetationChange > 0 ? "+" : ""}${response.analysis.vegetationChange}%`,
-      tone: response.analysis.vegetationChange < 0 ? "decrease" : "increase",
-    },
-  ];
+  const stats = response.analysis;
+  const metrics: AnalysisMetric[] = [];
+  if (stats.waterBodies != null) metrics.push({ label: "Water Bodies", value: `${stats.waterBodies} detected`, tone: "water" });
+  if (stats.vegetationCover != null) metrics.push({ label: "Vegetation Cover", value: `${stats.vegetationCover}%`, tone: "vegetation" });
+  if (stats.builtUpArea != null) metrics.push({ label: "Built-up Area", value: `${stats.builtUpArea}%`, tone: "built" });
+  if (stats.vegetationChange != null) metrics.push({ label: "Vegetation Change", value: `${stats.vegetationChange > 0 ? "+" : ""}${stats.vegetationChange}%`, tone: stats.vegetationChange < 0 ? "decrease" : "increase" });
 
   return {
     analysis: {
@@ -159,17 +154,17 @@ const adaptBackendResponse = (response: BackendQueryResponse): QueryResponse => 
       metrics,
       confidence: response.analysis.confidence,
       activeLayers: activeLayersFromBackend(response.layers),
-      meanNdvi: response.analysis.meanNdvi,
-      ndwi: response.analysis.ndwi,
-      ndbi: response.analysis.ndbi,
-      sarBackscatterDb: response.analysis.sarBackscatterDb,
-      opticalSarConfidence: response.analysis.opticalSarConfidence,
+      meanNdvi: response.analysis.meanNdvi ?? undefined,
+      ndwi: response.analysis.ndwi ?? undefined,
+      ndbi: response.analysis.ndbi ?? undefined,
+      sarBackscatterDb: response.analysis.sarBackscatterDb ?? undefined,
+      opticalSarConfidence: response.analysis.opticalSarConfidence ?? undefined,
       evidence: response.analysis.evidence,
       aiWorkflow: response.analysis.aiWorkflow,
-      soilMoisture: response.analysis.soilMoisture,
-      vegetationCover: response.analysis.vegetationCover,
-      waterBodies: response.analysis.waterBodies,
-      builtUpArea: response.analysis.builtUpArea,
+      soilMoisture: response.analysis.soilMoisture ?? undefined,
+      vegetationCover: response.analysis.vegetationCover ?? undefined,
+      waterBodies: response.analysis.waterBodies ?? undefined,
+      builtUpArea: response.analysis.builtUpArea ?? undefined,
     },
     features: flattenLayers(response.layers),
     location: response.location,
@@ -192,7 +187,7 @@ const toFrontendIntent = (intent?: BackendQueryIntent): QueryIntent => {
   if (intent.task === "vqa") return "vqa";
   if (intent.task === "captioning") return "captioning";
   if (intent.target === "roads") return "roads";
-  return "vegetation-loss";
+  return "vqa";
 };
 
 const titleFromIntent = (intent: QueryIntent, regionName?: string) => {
@@ -205,7 +200,7 @@ const titleFromIntent = (intent: QueryIntent, regionName?: string) => {
     roads: `Road Corridor Detection${reg}`,
     "built-up": `Settlement & Infrastructure Scan${reg}`,
     weather: `Meteorological & Soil Index${reg}`,
-    vqa: `BigEarthNet Visual QA Intelligence${reg}`,
+    vqa: `Satellite Image Question${reg}`,
     captioning: `Satellite Scene Landscape Captioning${reg}`,
   };
   return titles[intent] || `Satellite Intelligence Analysis${reg}`;
@@ -285,7 +280,8 @@ export const submitRemoteSensingAnalysis = async (
   });
 
   if (!response.ok) {
-    throw new SatQueryApiError(`Remote Sensing Analysis failed with HTTP ${response.status}`);
+    const body = await response.json().catch(() => null);
+    throw new SatQueryApiError(typeof body?.detail === "string" ? body.detail : `Remote sensing analysis failed (HTTP ${response.status}).`);
   }
 
   return response.json();

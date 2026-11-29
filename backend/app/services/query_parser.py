@@ -26,48 +26,32 @@ def parse_query(request: QueryRequest) -> ParsedQueryIntent:
     if end_date:
         highlights.append(end_date)
 
-    if any(k in q_lower for k in ["weather", "temperature", "climate", "rainfall", "rain", "humidity", "wind", "cloud"]):
-        task = "weather"
-        target = "weather"
-        highlights.extend(["weather", "climate", "temperature", "humidity"])
+    def mentions(*terms: str) -> bool:
+        return any(re.search(r"\b" + re.escape(term) + r"\b", q_lower) for term in terms)
 
-    elif any(k in q_lower for k in ["water", "pond", "lake", "river", "wetland", "reservoir", "dam", "canal"]):
-        task = "proximity"
-        target = "water"
-        highlights.extend(["water bodies", "wetlands", "reservoir", "lake"])
-
-    elif "ndvi" in q_lower or "spectral index" in q_lower or "greenness" in q_lower or "chlorophyll" in q_lower:
-        task = "index"
-        target = "vegetation"
-        highlights.extend(["NDVI", "vegetation index", "canopy health"])
-
-    elif any(k in q_lower for k in ["construction", "urban growth", "sprawl", "expansion", "built-up increase"]):
-        task = "change_detection"
-        target = "built_up"
-        highlights.extend(["urban growth", "construction increase", "expansion"])
-
-    elif any(k in q_lower for k in ["built", "building", "settlement", "urban", "concrete", "infrastructure"]):
-        task = "detection"
-        target = "built_up"
-        highlights.extend(["built-up area", "urban clusters", "settlements"])
-
-    elif any(k in q_lower for k in ["road", "highway", "expressway", "corridor", "transport"]):
-        task = "detection"
-        target = "roads"
-        highlights.extend(["road network", "highways", "corridors"])
-
-    elif any(k in q_lower for k in ["vegetation", "loss", "forest", "canopy", "deforestation", "green cover"]):
-        task = "change_detection"
-        target = "vegetation"
-        highlights.extend(["vegetation loss", "canopy decrease", "forest cover"])
-        if not start_date:
-            start_date = "2024"
-        if not end_date:
-            end_date = "2026"
-
+    change = mentions("change", "changed", "loss", "lost", "increase", "increased", "decrease", "decreased", "growth", "expansion", "deforestation", "sprawl")
+    if mentions("weather", "temperature", "climate", "rainfall", "rain", "humidity", "wind", "cloud"):
+        task, target = "weather", "weather"
+        highlights.append("weather")
+    elif mentions("water", "pond", "ponds", "lake", "lakes", "river", "rivers", "wetland", "reservoir", "dam", "canal"):
+        task, target = ("change_detection" if change else "proximity"), "water"
+        highlights.append("water bodies")
+    elif mentions("ndvi", "ndwi", "ndbi", "spectral index", "greenness", "chlorophyll"):
+        task, target = "index", ("water" if mentions("ndwi") else "built_up" if mentions("ndbi") else "vegetation")
+        highlights.append("spectral index")
+    elif mentions("road", "roads", "highway", "expressway", "corridor", "transport"):
+        task, target = ("change_detection" if change else "detection"), "roads"
+        highlights.append("road network")
+    elif mentions("built", "built-up", "building", "buildings", "settlement", "urban", "construction", "concrete", "infrastructure"):
+        task, target = ("change_detection" if change else "detection"), "built_up"
+        highlights.append("built-up area")
+    elif mentions("vegetation", "forest", "canopy", "deforestation", "green cover", "trees"):
+        task, target = ("change_detection" if change else "detection"), "vegetation"
+        highlights.append("vegetation")
+    elif mentions("describe", "caption", "image", "imagery", "satellite"):
+        task, target = "vqa", "unsupported"
+        highlights.append("satellite analysis")
     else:
-        task = "change_detection"
-        target = "vegetation"
         highlights.append("satellite analysis")
 
     return ParsedQueryIntent(
@@ -77,7 +61,7 @@ def parse_query(request: QueryRequest) -> ParsedQueryIntent:
         endDate=end_date,
         location=detected_loc or request.location,
         detectedLocation=detected_loc,
-        highlights=list(set(highlights)),
+        highlights=list(dict.fromkeys(highlights)),
     )
 
 
@@ -89,28 +73,15 @@ def extract_location_name(q_lower: str, default_location: str) -> str | None:
         if re.search(r"\b" + re.escape(key) + r"\b", q_lower):
             return INDIA_REGIONS[key]["regionName"]
 
-    # 2. Extract after action verbs: "analyse X", "analyze X", "check X", "scan X", "examine X", "map X", "show X"
-    action_match = re.search(
-        r"\b(?:analyse|analyze|scan|check|inspect|examine|explore|map|view|about)\s+([a-zA-Z\s]{3,30})\b",
-        q_lower,
-    )
-    if action_match:
-        cand = action_match.group(1).strip()
-        cand = re.sub(
-            r"\b(this|the|area|region|city|village|satellite|image|imagery|telemetry|water|bodies|vegetation|change|growth|infrastructure|ndvi|cover)\b",
-            "",
-            cand,
-            flags=re.I,
-        ).strip()
-        if len(cand) >= 3:
-            return cand.title()
+    if re.search(r"\b(?:in|near|around|at|for|across)\s+india\b", q_lower):
+        return "India"
 
     # 3. Regex patterns for prepositions: "in Mumbai", "near Bengaluru", "of Delhi", "around Jaipur"
-    match = re.search(r"\b(?:in|near|around|at|of|for|across|to)\s+([a-zA-Z\s]{3,25})\b", q_lower)
+    match = re.search(r"\b(?:in|near|around|at|for|across)\s+([a-zA-Z\s]{3,25})\b", q_lower)
     if match:
         candidate = match.group(1).strip()
         cand_clean = re.sub(
-            r"\b(this|the|area|region|city|village|vegetation|water|bodies|construction|expansion|roads|canopy|forest|ndvi)\b",
+            r"\b(this|the|area|region|city|village|vegetation|water|bodies|construction|expansion|roads|canopy|forest|ndvi|image|imagery|map|view|scene|current|selected)\b",
             "",
             candidate,
             flags=re.I,
@@ -122,9 +93,8 @@ def extract_location_name(q_lower: str, default_location: str) -> str | None:
         return default_location
 
     # 4. If query is a direct place name (e.g. "Kochi" or "Surat")
-    tokens = [t for t in q_lower.split() if t not in ["show", "find", "water", "ndvi", "weather", "change", "the", "in", "is"]]
-    if len(tokens) == 1 and len(tokens[0]) >= 3:
-        return tokens[0].title()
+    if re.fullmatch(r"[a-z]{3,}", q_lower) and q_lower not in {"weather", "rain", "vegetation", "water", "buildings", "ndvi", "ndwi", "ndbi"}:
+        return q_lower.title()
 
     return None
 

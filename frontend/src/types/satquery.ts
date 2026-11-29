@@ -21,7 +21,7 @@ export interface AnalysisResult {
   intent: QueryIntent;
   title: string;
   metrics: AnalysisMetric[];
-  confidence: number;
+  confidence: number | null;
   activeLayers: Array<"vegetation" | "water" | "built" | "decrease" | "increase">;
   meanNdvi?: number;
   ndwi?: number;
@@ -161,19 +161,19 @@ export interface BackendQueryIntent {
 }
 
 export interface BackendAnalysisStats {
-  waterBodies: number;
-  vegetationCover: number;
-  builtUpArea: number;
-  vegetationChange: number;
-  confidence: number;
-  meanNdvi?: number;
-  ndwi?: number;
-  ndbi?: number;
-  sarBackscatterDb?: number;
-  opticalSarConfidence?: number;
+  waterBodies: number | null;
+  vegetationCover: number | null;
+  builtUpArea: number | null;
+  vegetationChange: number | null;
+  confidence: number | null;
+  meanNdvi?: number | null;
+  ndwi?: number | null;
+  ndbi?: number | null;
+  sarBackscatterDb?: number | null;
+  opticalSarConfidence?: number | null;
   evidence?: string[];
   aiWorkflow?: string;
-  soilMoisture?: number;
+  soilMoisture?: number | null;
   calculationNotes?: string[];
 }
 

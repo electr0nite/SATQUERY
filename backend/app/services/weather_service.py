@@ -54,18 +54,22 @@ async def get_live_weather(lat: float, lng: float, location_name: str = "") -> W
             resp = await client.get(url)
             if resp.status_code == 200:
                 data = resp.json()
-                current = data.get("current", {})
-                w_code = current.get("weather_code", 1)
-                condition = WMO_WEATHER_CODES.get(w_code, "Partly Cloudy")
-                temp = float(current.get("temperature_2m", 28.0))
-                humidity = int(current.get("relative_humidity_2m", 65))
-                wind_speed = float(current.get("wind_speed_10m", 12.0))
-                cloud_cover = int(current.get("cloud_cover", 20))
-                soil_moisture = float(current.get("soil_moisture_0_to_7cm", 0.28)) * 100
-                uv_index = float(current.get("uv_index", 5.5))
-                precip = float(current.get("precipitation", 0.0))
+                current = data["current"]
+                required = ("weather_code", "temperature_2m", "relative_humidity_2m", "wind_speed_10m",
+                            "cloud_cover", "soil_moisture_0_to_7cm", "uv_index", "precipitation")
+                if any(current.get(key) is None for key in required):
+                    raise ValueError("Incomplete weather response")
+                w_code = current["weather_code"]
+                condition = WMO_WEATHER_CODES.get(w_code, "Unknown")
+                temp = float(current["temperature_2m"])
+                humidity = int(current["relative_humidity_2m"])
+                wind_speed = float(current["wind_speed_10m"])
+                cloud_cover = int(current["cloud_cover"])
+                soil_moisture = float(current["soil_moisture_0_to_7cm"]) * 100
+                uv_index = float(current["uv_index"])
+                precip = float(current["precipitation"])
 
-                updated_str = datetime.datetime.now().strftime("%I:%M %p IST")
+                updated_str = f"{current.get('time', now.isoformat())} ({data.get('timezone', 'UTC')})"
 
                 weather = WeatherData(
                     temperature=round(temp, 1),
@@ -95,7 +99,7 @@ async def get_live_weather(lat: float, lng: float, location_name: str = "") -> W
         soilMoisture=24.5,
         uvIndex=6.2,
         precipitationMm=0.0,
-        updatedAt=datetime.datetime.now().strftime("%I:%M %p IST"),
+        updatedAt=now.isoformat(),
         isLive=False,
     )
     WEATHER_CACHE[cache_key] = (fallback_weather, now)

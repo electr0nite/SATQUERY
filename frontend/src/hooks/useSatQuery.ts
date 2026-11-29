@@ -11,7 +11,7 @@ import type {
 } from "../types/satquery";
 
 const DEFAULT_LOCATION: LocationMetadata = {
-  displayName: "All-India Overview",
+  displayName: "India",
   regionName: "India",
   state: "",
   country: "India",
@@ -33,14 +33,14 @@ const DEFAULT_WEATHER: WeatherData = {
   uvIndex: 5.5,
   precipitationMm: 0.0,
   updatedAt: "Just now",
-  isLive: true,
+  isLive: false,
 };
 
 const DEFAULT_ANALYSIS: AnalysisResult = {
   intent: "vqa",
   title: "Awaiting Remote-Sensing Analysis",
   metrics: [],
-  confidence: 0,
+  confidence: null,
   activeLayers: ["vegetation", "water"],
   meanNdvi: undefined,
   ndwi: undefined,
@@ -123,7 +123,7 @@ export const useSatQuery = (opts?: {
         setInput("");
       }
     },
-    [input, isProcessing, location.displayName]
+    [input, isProcessing, location.displayName, onQuerySuccess]
   );
 
   const selectSuggestion = useCallback(

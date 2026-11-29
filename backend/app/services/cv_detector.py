@@ -139,8 +139,8 @@ class ComputerVisionDetector:
 
             for ty in range(tiles_y):
                 for tx in range(tiles_x):
-                    ox = min(w - tile_size, tx * step_x)
-                    oy = min(h - tile_size, ty * step_y)
+                    ox = max(0, min(w - tile_size, tx * step_x))
+                    oy = max(0, min(h - tile_size, ty * step_y))
                     tile = img[oy : oy + tile_size, ox : ox + tile_size]
                     t_boxes, t_scores = self._detect_buildings_in_chip(tile, min_dim_px, max_dim_px, min_area_px, max_area_px)
                     for b, s in zip(t_boxes, t_scores):
@@ -513,7 +513,7 @@ class ComputerVisionDetector:
             box_1000 = [ymin_1000, xmin_1000, ymax_1000, xmax_1000]
 
             geo = bbox_1000_to_latlng_bounds(box_1000, bounds)
-            center_latlng = geo["center_latlng"]
+            center_latlng = geo["center"]
 
             tag = "Forest Canopy" if area_m2 > 1000 else "Tree Cluster" if area_m2 > 200 else "Vegetation Stand"
             confidence = round(min(95.0, max(85.0, 87.0 + min(7.0, area_m2 / 500.0))), 1)

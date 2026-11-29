@@ -26,6 +26,7 @@ export async function capturePlaceSatelliteImage(placeName: string): Promise<Sat
     });
     if (resp.ok) {
       const data = await resp.json();
+      if (!data.success || !data.data_url) throw new Error(data.error || "Imagery unavailable");
       return {
         success: true,
         filename: data.filename || `${placeName.replace(/[^a-zA-Z0-9_-]/g, "_")}_Satellite.png`,
@@ -41,22 +42,10 @@ export async function capturePlaceSatelliteImage(placeName: string): Promise<Sat
       };
     }
   } catch (err) {
-    console.warn("Backend satellite capture request failed, using client fallback:", err);
+    console.warn("Backend satellite capture request failed, capture unavailable:", err);
   }
 
-  // Fallback to client synthesis
-  const clean = placeName.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const fallbackUrl = generateSynthesizedSnapshot({ displayName: placeName, lat: 20.5937, lng: 78.9629 });
-  return {
-    success: true,
-    filename: `${clean}_Satellite.png`,
-    dataUrl: fallbackUrl,
-    width: 640,
-    height: 360,
-    format: "PNG",
-    displayName: placeName,
-    source: "SatQuery High-Res Telemetry Snapshot",
-  };
+  throw new Error("Satellite imagery could not be captured. Upload an image or retry.");
 }
 
 /**
@@ -87,6 +76,7 @@ export async function captureBoundsSatelliteImage(
     });
     if (resp.ok) {
       const data = await resp.json();
+      if (!data.success || !data.data_url) throw new Error(data.error || "Imagery unavailable");
       return {
         success: true,
         filename: data.filename || `Selected_Area_Satellite.png`,
@@ -102,20 +92,10 @@ export async function captureBoundsSatelliteImage(
       };
     }
   } catch (err) {
-    console.warn("Backend bounds capture failed, using client fallback:", err);
+    console.warn("Backend bounds capture failed, capture unavailable:", err);
   }
 
-  const fallbackUrl = generateSynthesizedSnapshot({ displayName, lat, lng });
-  return {
-    success: true,
-    filename: `Selected_Area_Satellite.png`,
-    dataUrl: fallbackUrl,
-    width: 640,
-    height: 360,
-    format: "PNG",
-    displayName,
-    source: "SatQuery High-Res Telemetry Snapshot",
-  };
+  throw new Error("Satellite imagery could not be captured. Upload an image or retry.");
 }
 
 /**
@@ -124,7 +104,7 @@ export async function captureBoundsSatelliteImage(
  */
 export async function captureMapSnapshot(
   elementId = "satquery-map-element",
-  fallbackMeta?: { displayName: string; lat: number; lng: number }
+  _fallbackMeta?: { displayName: string; lat: number; lng: number }
 ): Promise<string> {
   const element = document.querySelector(".satellite-map") || document.getElementById(elementId);
 
@@ -152,86 +132,11 @@ export async function captureMapSnapshot(
         return dataUrl;
       }
     } catch (err) {
-      console.warn("Direct html2canvas capture had CORS restrictions on some tiles, generating synthesized snapshot:", err);
+      console.warn("Direct html2canvas capture had CORS restrictions on some tiles, capture unavailable:", err);
     }
   }
 
-  // Fallback: Generate a crisp satellite telemetry snapshot frame on a canvas
-  return generateSynthesizedSnapshot(fallbackMeta);
-}
-
-/**
- * Fallback canvas generator creating a styled high-resolution satellite imagery frame
- * if map tiles are blocked by strict browser cross-origin policy.
- */
-export function generateSynthesizedSnapshot(meta?: { displayName?: string; lat?: number; lng?: number }): string {
-  const canvas = document.createElement("canvas");
-  canvas.width = 640;
-  canvas.height = 360;
-  const ctx = canvas.getContext("2d");
-
-  if (!ctx) return "";
-
-  // Deep satellite gradient background
-  const grad = ctx.createLinearGradient(0, 0, 640, 360);
-  grad.addColorStop(0, "#081b2b");
-  grad.addColorStop(0.5, "#0d3b4c");
-  grad.addColorStop(1, "#07202b");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 640, 360);
-
-  // Satellite terrain grid texture
-  ctx.strokeStyle = "rgba(46, 125, 91, 0.2)";
-  ctx.lineWidth = 1;
-  for (let x = 40; x < 640; x += 40) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, 360);
-    ctx.stroke();
-  }
-  for (let y = 30; y < 360; y += 30) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(640, y);
-    ctx.stroke();
-  }
-
-  // Simulated water body & vegetation contour
-  ctx.fillStyle = "rgba(37, 99, 235, 0.45)";
-  ctx.beginPath();
-  ctx.ellipse(320, 180, 160, 90, Math.PI / 6, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "rgba(22, 163, 74, 0.4)";
-  ctx.beginPath();
-  ctx.ellipse(220, 130, 90, 60, -Math.PI / 8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Crosshair in the center
-  ctx.strokeStyle = "#4ADE80";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(320, 160);
-  ctx.lineTo(320, 200);
-  ctx.moveTo(300, 180);
-  ctx.lineTo(340, 180);
-  ctx.stroke();
-
-  // Telemetry metadata overlay banner
-  ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-  ctx.fillRect(16, 16, 608, 48);
-
-  ctx.fillStyle = "#F8FAFC";
-  ctx.font = "bold 14px sans-serif";
-  ctx.fillText(`Mappls Satellite • ${meta?.displayName || "Target Observation Area"}`, 30, 42);
-
-  ctx.fillStyle = "#94A3B8";
-  ctx.font = "11px monospace";
-  const latStr = meta?.lat ? `${meta.lat.toFixed(4)}° N` : "20.2961° N";
-  const lngStr = meta?.lng ? `${meta.lng.toFixed(4)}° E` : "85.8245° E";
-  ctx.fillText(`COORDS: ${latStr}, ${lngStr} | BAND: OPTICAL RGB + SENTINEL-1 SAR`, 30, 56);
-
-  return canvas.toDataURL("image/jpeg", 0.85);
+  throw new Error("Map capture failed. Upload an image or retry.");
 }
 
 /**

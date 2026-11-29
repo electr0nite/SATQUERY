@@ -166,31 +166,7 @@ class BigEarthNetService:
             return self._stats_cache
         except Exception as e:
             print(f"[BigEarthNetService] Stats error: {e}")
-            return BigEarthNetStats(
-                total_records=9553962,
-                unique_patches=464044,
-                countries=[
-                    {"country": "Finland", "count": 3015585},
-                    {"country": "Portugal", "count": 1823941},
-                    {"country": "Serbia", "count": 1484576},
-                    {"country": "Lithuania", "count": 1069085},
-                    {"country": "Austria", "count": 904001},
-                    {"country": "Ireland", "count": 810044},
-                    {"country": "Belgium", "count": 234456},
-                    {"country": "Switzerland", "count": 101939},
-                    {"country": "Luxembourg", "count": 76977},
-                    {"country": "Kosovo", "count": 33358},
-                ],
-                categories=[
-                    {"category": "presence", "count": 1391053},
-                    {"category": "area", "count": 1390845},
-                    {"category": "count", "count": 1390730},
-                    {"category": "adjacency", "count": 1222128},
-                    {"category": "point", "count": 1143883},
-                    {"category": "reference", "count": 1061803},
-                ],
-                status="active (cached)",
-            )
+            return BigEarthNetStats(total_records=0, unique_patches=0, countries=[], categories=[], status="unavailable")
 
     def get_sample_patches(self, country: str | None = None, limit: int = 20) -> list[BigEarthNetPatchSummary]:
         if country:
@@ -204,11 +180,11 @@ class BigEarthNetService:
                         patch_id, s1_name, country, latitude, longitude, season, climate_zone,
                         FIRST(input), FIRST(output)
                     FROM read_parquet('{self.parquet_path}')
-                    WHERE LOWER(country) = '{c_norm}'
+                    WHERE LOWER(country) = ?
                     GROUP BY patch_id, s1_name, country, latitude, longitude, season, climate_zone
                     LIMIT {limit}
                 """
-                rows = self.con.execute(query).fetchall()
+                rows = self.con.execute(query, [c_norm]).fetchall()
                 return [
                     BigEarthNetPatchSummary(
                         patch_id=r[0],
@@ -225,21 +201,21 @@ class BigEarthNetService:
                 ]
             except Exception:
                 pass
-        return self._sample_patches_cache[:limit]
+        return [] if country else self._sample_patches_cache[:limit]
 
     def search_patches(self, query_text: str, country: str | None = None, limit: int = 10) -> list[BigEarthNetPatchSummary]:
         clean_q = re.sub(r"['\";\\]", "", query_text).strip()
-        country_clause = f"AND LOWER(country) = '{country.lower()}'" if country else ""
+        country_clause = "AND LOWER(country) = ?" if country else ""
         try:
             sql = f"""
                 SELECT 
                     patch_id, s1_name, country, latitude, longitude, season, climate_zone,
                     input, output
                 FROM read_parquet('{self.parquet_path}')
-                WHERE LOWER(input) LIKE '%{clean_q.lower()}%' {country_clause}
+                WHERE LOWER(input) LIKE ? {country_clause}
                 LIMIT {limit}
             """
-            rows = self.con.execute(sql).fetchall()
+            rows = self.con.execute(sql, [f"%{clean_q.lower()}%"] + ([country.lower()] if country else [])).fetchall()
             return [
                 BigEarthNetPatchSummary(
                     patch_id=r[0],
@@ -256,7 +232,7 @@ class BigEarthNetService:
             ]
         except Exception as e:
             print(f"[BigEarthNetService] Search error: {e}")
-            return self.get_sample_patches(country=country, limit=limit)
+            return []
 
     def get_patch_detail(self, patch_id: str) -> BigEarthNetPatchDetail | None:
         clean_id = re.sub(r"['\";\\]", "", patch_id).strip()
@@ -266,9 +242,9 @@ class BigEarthNetService:
                     ID, s1_name, patch_id, input, output, type, category,
                     latitude, longitude, country, season, climate_zone
                 FROM read_parquet('{self.parquet_path}')
-                WHERE patch_id = '{clean_id}'
+                WHERE patch_id = ?
             """
-            rows = self.con.execute(sql).fetchall()
+            rows = self.con.execute(sql, [clean_id]).fetchall()
             if not rows:
                 return None
 

@@ -41,17 +41,17 @@ interface InputAnalysisPanelProps {
 const MODE_META: Record<AnalysisMode, { label: string; helper: string; icon: React.ReactNode }> = {
   single_image: {
     label: "Single Image",
-    helper: "VQA, captioning, grounding",
+    helper: "Visual Q&A with Ollama",
     icon: <FileImage size={14} />,
   },
   optical_sar: {
     label: "Optical + SAR",
-    helper: "joint multimodal analysis",
+    helper: "Not yet implemented",
     icon: <Radio size={14} />,
   },
   before_after: {
     label: "Temporal Comparison",
-    helper: "bi-temporal change detection",
+    helper: "pixel brightness comparison",
     icon: <Sparkles size={14} />,
   },
 };
