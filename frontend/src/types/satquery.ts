@@ -219,8 +219,8 @@ export interface ExecutionTrace {
   compatibility_verified: boolean;
   format_supported: string;
   parameters_used: Record<string, unknown>;
-  confidence_score: number;
-  latency_ms: number;
+  confidence_score: number | null;
+  latency_ms: number | null;
 }
 
 export interface CrossModalEvidence {
@@ -383,6 +383,7 @@ export interface RemoteSensingAnalysisResult {
   detected_task: string;
   selected_models: string[];
   execution_status: string;
+  execution_trace?: ExecutionTrace | null;
   confidence_score?: number | null;
   confidence_status: string;
   question: string;

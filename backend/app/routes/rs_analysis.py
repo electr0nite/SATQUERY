@@ -1,11 +1,12 @@
 """Image analysis endpoint. Never substitute location-based values for observations."""
-import base64
+import time
+import re
 from typing import Literal
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from app.models.schemas import AnalysisStats, RemoteSensingAnalysisResponse, UploadedImageMetadata
+from app.models.schemas import AnalysisStats, ExecutionTrace, RemoteSensingAnalysisResponse, UploadedImageMetadata
 from app.services.geocoding_service import resolve_location
 from app.services.image_processor import process_uploaded_image, compute_bitemporal_change
-from app.services.ollama_service import vision_analyze, VISION_MODEL
+from app.services.ollama_service import vision_analyze, get_model_status, VISION_MODEL
 from app.services.satellite_capture_service import satellite_capture_service
 
 router = APIRouter(prefix="/api/rs", tags=["remote-sensing"])
@@ -22,6 +23,14 @@ async def _read_image(upload: UploadFile):
     return data, result
 
 
+def _unsupported_single_image_question(question: str) -> tuple[str, str] | None:
+    if re.search(r"\b(ndvi|ndwi|ndbi)\b", question, re.I):
+        return ("Spectral index request", "Spectral indices require explicitly identified, calibrated multispectral bands; this workflow cannot calculate them.")
+    if re.search(r"\b(change|changed|changes|loss|deforestation|growth|increased|decreased|expansion)\b", question, re.I):
+        return ("Temporal change request", "A single image cannot establish change over time. Select Temporal Comparison and provide two comparable images; it reports brightness differences only.")
+    return None
+
+
 def _metadata(image):
     return UploadedImageMetadata(filename=image.filename, format=image.format_name, width=image.width,
         height=image.height, bands=image.bands_count, crs=image.crs, bounds=image.bounds_latlng,
@@ -36,12 +45,28 @@ async def analyze_remote_sensing(
     image_1: UploadFile | None = File(default=None),
     image_2: UploadFile | None = File(default=None),
 ) -> RemoteSensingAnalysisResponse:
+    started = time.monotonic()
+    if not question.strip():
+        raise HTTPException(422, "Enter a question to analyze.")
     if analysis_mode != "single_image" and (not image_1 or not image_2):
         raise HTTPException(422, "This mode requires two images.")
     if analysis_mode == "optical_sar":
         raise HTTPException(422, "Optical-SAR fusion is not implemented; calibrated, co-registered data is required.")
 
     loc = await resolve_location(location, question)
+    unsupported = _unsupported_single_image_question(question) if analysis_mode == "single_image" else None
+    if unsupported and not (image_1 and image_1.filename):
+        task, answer = unsupported
+        return RemoteSensingAnalysisResponse(
+            detected_task=task, selected_models=[], execution_status="Unavailable",
+            execution_trace=ExecutionTrace(task_classified=task, selected_model="No model run",
+                input_modality="No image provided", compatibility_verified=False,
+                format_supported="PNG, JPEG, TIFF / GeoTIFF (visual preview)",
+                parameters_used={"analysis_mode": analysis_mode, "status": "Unavailable"},
+                latency_ms=round((time.monotonic() - started) * 1000)),
+            confidence_status="Not available", question=question, answer=answer,
+            analysis_mode=analysis_mode, stats=AnalysisStats(aiWorkflow=task), location=loc,
+        )
     if image_1 and image_1.filename:
         data1, proc1 = await _read_image(image_1)
     else:
@@ -78,21 +103,44 @@ async def analyze_remote_sensing(
         models = ["Fixed-threshold pixel differencing"]
         status = "Complete"
     else:
-        # Use a decoded thumbnail, so even TIFF input is passed as a supported JPEG to Ollama.
-        vision = await vision_analyze(proc1.thumbnail_b64 or base64.b64encode(data1).decode(), question, loc.displayName)
-        task = "Image visual question answering"
-        if vision:
-            models = [VISION_MODEL]
-            answer = vision + "\n\nModel observations are unverified; check them against the source image."
-            status = "Complete"
-        else:
-            answer = ("Image loaded, but visual analysis is unavailable. Start Ollama with the configured vision model "
-                      "and retry. No objects or spectral indices were inferred.")
+        if unsupported:
+            task, answer = unsupported
             status = "Unavailable"
+        else:
+            if not proc1.vision_b64:
+                raise HTTPException(422, "Could not prepare a visual preview of this raster. Upload a visible RGB PNG or JPEG.")
+            vision = await vision_analyze(proc1.vision_b64, question, loc.displayName)
+            task = "Image visual question answering"
+            if vision:
+                models = [VISION_MODEL]
+                answer = vision + "\n\nModel observations are unverified; check them against the source image."
+                status = "Complete"
+            else:
+                diagnostic = await get_model_status()
+                if not diagnostic["ollama"] or not diagnostic["vision_model"]:
+                    reason = diagnostic["message"]
+                else:
+                    reason = "Ollama did not return a usable answer. Check its logs, available memory and model compatibility."
+                answer = f"Image loaded, but visual analysis is unavailable. {reason} No objects or spectral indices were inferred."
+                status = "Unavailable"
 
     notes = proc1.notes + ["No calibrated confidence score or independently validated object counts are available."]
+
+    input_description = f"{proc1.filename} — {proc1.format_name}, {proc1.width} × {proc1.height}, {proc1.bands_count} band(s)"
+    if proc2 := (meta2 if analysis_mode == "before_after" else None):
+        input_description += f"; {proc2.filename} — {proc2.format}, {proc2.width} × {proc2.height}, {proc2.bands} band(s)"
+    trace = ExecutionTrace(
+        task_classified=task,
+        selected_model=(models[0] if models else (f"{VISION_MODEL} (not completed)" if task == "Image visual question answering" else "No model run")),
+        input_modality=input_description,
+        compatibility_verified=False,  # decoding does not validate sensor type or co-registration
+        format_supported="PNG, JPEG, TIFF / GeoTIFF (visual preview)",
+        parameters_used={"analysis_mode": analysis_mode, "status": status},
+        confidence_score=None,
+        latency_ms=round((time.monotonic() - started) * 1000),
+    )
     return RemoteSensingAnalysisResponse(
-        detected_task=task, selected_models=models, execution_status=status,
+        detected_task=task, selected_models=models, execution_status=status, execution_trace=trace,
         confidence_score=None, confidence_status="Not available", question=question, answer=answer,
         analysis_mode=analysis_mode, image_1=meta1, image_2=meta2,
         stats=AnalysisStats(evidence=notes, calculationNotes=notes, aiWorkflow=task),

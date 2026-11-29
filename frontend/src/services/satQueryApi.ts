@@ -38,7 +38,8 @@ export const submitSatQuery = async (request: QueryRequest): Promise<QueryRespon
   });
 
   if (!response.ok) {
-    throw new SatQueryApiError(`SatQuery API returned ${response.status}`);
+    const body = await response.json().catch(() => null);
+    throw new SatQueryApiError(typeof body?.detail === "string" ? body.detail : `SatQuery API returned ${response.status}`);
   }
 
   const backendResponse = (await response.json()) as BackendQueryResponse;
@@ -287,3 +288,19 @@ export const submitRemoteSensingAnalysis = async (
   return response.json();
 };
 
+
+export interface ModelStatus {
+  ollama: boolean;
+  configured_vision_model: string;
+  configured_reason_model: string;
+  vision_model: string | null;
+  reason_model: string | null;
+  available_models: string[];
+  message: string;
+}
+
+export async function fetchModelStatus(): Promise<ModelStatus> {
+  const response = await fetch(`${API_BASE_URL}/api/snapshot/status`);
+  if (!response.ok) throw new SatQueryApiError(`Backend status check failed (HTTP ${response.status}).`);
+  return response.json();
+}

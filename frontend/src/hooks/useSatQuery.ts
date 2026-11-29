@@ -115,9 +115,11 @@ export const useSatQuery = (opts?: {
 
         // Notify App.tsx that a query succeeded — used to trigger auto-analysis
         onQuerySuccess?.(trimmed, response.location, response.analysis);
+        return response;
       } catch (err) {
         console.error("Query failed:", err);
-        setError("Connection issue with intelligence engine. Please retry.");
+        setError(err instanceof Error ? err.message : "Connection issue with intelligence engine. Please retry.");
+        return null;
       } finally {
         setIsProcessing(false);
         setInput("");

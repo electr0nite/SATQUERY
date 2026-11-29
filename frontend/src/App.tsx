@@ -182,8 +182,12 @@ const App = () => {
       try {
         const targetLocName = satQuery.location?.displayName || "India";
 
-        await satQuery.runQuery(queryText, targetLocName);
-        if (/\b(weather|temperature|climate|rainfall|rain|humidity|wind|cloud)\b/i.test(queryText)) {
+        const queryResult = await satQuery.runQuery(queryText, targetLocName);
+        if (!queryResult) {
+          setRsResult(null);
+          return;
+        }
+        if (queryResult.analysis.intent === "weather" && !activeImage1 && analysisMode === "single_image") {
           setRsResult(null);
           return;
         }
@@ -518,6 +522,8 @@ const App = () => {
         <AgenticResponseWorkspace
           answer={rsResult?.answer || satQuery.answer}
           detailedReport={rsResult?.detailed_report || satQuery.detailedReport}
+          executionTrace={rsResult?.execution_trace}
+          executionStatus={rsResult?.execution_status}
           analysis={satQuery.analysis}
           location={satQuery.location}
           highlights={satQuery.highlights}

@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import type { AnalysisMode, LocationMetadata, UploadedImageInfo } from "../../types/satquery";
 import { Card } from "../common/Card";
-import { optimizeImage } from "../../utils/imageOptimizer";
+import { fetchModelStatus } from "../../services/satQueryApi";
+import type { ModelStatus } from "../../services/satQueryApi";
 
 interface InputAnalysisPanelProps {
   mode: AnalysisMode;
@@ -142,29 +143,17 @@ export const InputAnalysisPanel: React.FC<InputAnalysisPanelProps> = ({
     onSearchAndCapture?.(fullName, targetSlot, s.bbox, s.lat, s.lng);
   };
 
-  const handleFile = async (file: File, slot: "image1" | "image2") => {
-    try {
-      const opt = await optimizeImage(file, file.name);
-      const info: UploadedImageInfo = {
-        file: opt.file,
-        previewUrl: opt.previewUrl,
-        filename: file.name,
-        format: file.name.split(".").pop()?.toUpperCase() || "JPEG",
-        notes: [
-          `Optimized image for mobile & CV analysis (${opt.width}x${opt.height} px, ${(opt.optimizedSize / 1024).toFixed(0)} KB).`,
-        ],
-      };
-      slot === "image1" ? onImage1Change(info) : onImage2Change(info);
-    } catch {
-      const info: UploadedImageInfo = {
-        file,
-        previewUrl: URL.createObjectURL(file),
-        filename: file.name,
-        format: file.name.split(".").pop()?.toUpperCase() || "UNKNOWN",
-        notes: ["User uploaded raster/image file."],
-      };
-      slot === "image1" ? onImage1Change(info) : onImage2Change(info);
-    }
+  // Send original bytes: recompression destroys georeferencing and can make
+  // before/after inputs incomparable. Preview support depends on the browser.
+  const handleFile = (file: File, slot: "image1" | "image2") => {
+    const info: UploadedImageInfo = {
+      file,
+      previewUrl: URL.createObjectURL(file),
+      filename: file.name,
+      format: file.name.split(".").pop()?.toUpperCase() || "UNKNOWN",
+      notes: ["Original uploaded file will be analyzed without browser recompression."],
+    };
+    slot === "image1" ? onImage1Change(info) : onImage2Change(info);
   };
 
   const submitCapture = (event: React.FormEvent) => {
@@ -176,11 +165,13 @@ export const InputAnalysisPanel: React.FC<InputAnalysisPanelProps> = ({
   };
 
   const requiredSecondLabel = mode === "before_after" ? "T2 image" : "SAR image";
-  const canAnalyze = Boolean(image1 || placeQuery.trim()) && question.trim().length > 0;
+  const canAnalyze = Boolean(image1 || placeQuery.trim()) && question.trim().length > 0 &&
+    (mode !== "before_after" || Boolean(image1 && image2)) && mode !== "optical_sar";
 
   return (
     <Card title="SatQuery Input" icon={<Search size={16} />} className="sih-input-card">
       <div className="sih-panel-body">
+        <ModelStatusPanel />
         <section className="sih-section">
           <div className="sih-label-row">
             <span>Agent Workflow</span>
@@ -192,6 +183,8 @@ export const InputAnalysisPanel: React.FC<InputAnalysisPanelProps> = ({
                 type="button"
                 key={key}
                 className={`sih-mode-btn ${mode === key ? "active" : ""}`}
+                disabled={key === "optical_sar"}
+                title={key === "optical_sar" ? "Optical–SAR fusion is not implemented" : undefined}
                 onClick={() => {
                   onModeChange(key);
                   setTargetSlot("image1");
@@ -314,14 +307,14 @@ export const InputAnalysisPanel: React.FC<InputAnalysisPanelProps> = ({
             type="file"
             accept=".tif,.tiff,.png,.jpg,.jpeg"
             hidden
-            onChange={(event) => event.target.files?.[0] && handleFile(event.target.files[0], "image1")}
+            onChange={(event) => { if (event.target.files?.[0]) handleFile(event.target.files[0], "image1"); event.target.value = ""; }}
           />
           <input
             ref={file2Ref}
             type="file"
             accept=".tif,.tiff,.png,.jpg,.jpeg"
             hidden
-            onChange={(event) => event.target.files?.[0] && handleFile(event.target.files[0], "image2")}
+            onChange={(event) => { if (event.target.files?.[0]) handleFile(event.target.files[0], "image2"); event.target.value = ""; }}
           />
 
           <div className="sih-image-slots">
@@ -371,19 +364,16 @@ export const InputAnalysisPanel: React.FC<InputAnalysisPanelProps> = ({
           </div>
           <textarea
             value={question}
-            onChange={(event) => {
-              const val = event.target.value;
-              onQuestionChange(val);
-              if (/last\s*5\s*years|\b5\s*years\b|\b5-year\b/i.test(val)) {
-                if (mode !== "before_after") onModeChange("before_after");
-              }
-            }}
+            onChange={(event) => onQuestionChange(event.target.value)}
             placeholder="Ask a remote-sensing question, e.g. identify water bodies, count houses, describe land cover, or detect change."
             rows={4}
             className="sih-question"
           />
         </section>
 
+        {mode === "before_after" && (!image1 || !image2) && (
+          <p role="status">Upload both comparable, co-registered images for brightness comparison.</p>
+        )}
         <button
           type="button"
           className="sih-run-btn"
@@ -435,3 +425,38 @@ const ImageSlot = ({
     )}
   </div>
 );
+
+function ModelStatusPanel() {
+  const [status, setStatus] = useState<ModelStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const check = React.useCallback(async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      setStatus(await fetchModelStatus());
+    } catch {
+      setStatus(null);
+      setError("Cannot reach the SatQuery backend. Start it and check the API connection.");
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+  React.useEffect(() => { void check(); }, [check]);
+
+  return (
+    <section className="sih-section" aria-label="Vision model status">
+      <div className="sih-label-row">
+        <span>Vision model</span>
+        <button type="button" onClick={check} disabled={checking}>
+          {checking ? "Checking…" : "Check again"}
+        </button>
+      </div>
+      <p role="status" style={{ fontSize: 12, lineHeight: 1.5, margin: "6px 0" }}>
+        {error || (checking && !status ? "Checking model availability…" : status?.message)}
+      </p>
+      {status && <small>Configured: {status.configured_vision_model}. Availability does not guarantee a correct answer.</small>}
+    </section>
+  );
+}

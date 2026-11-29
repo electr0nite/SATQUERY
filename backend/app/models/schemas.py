@@ -163,8 +163,8 @@ class ExecutionTrace(BaseModel):
     compatibility_verified: bool = True
     format_supported: str = "GeoTIFF / TIFF (EPSG:4326)"
     parameters_used: dict[str, Any] = Field(default_factory=dict)
-    confidence_score: float = 93.4
-    latency_ms: int = 420
+    confidence_score: float | None = None
+    latency_ms: int | None = None
 
 
 class CrossModalEvidence(BaseModel):
@@ -324,6 +324,7 @@ class RemoteSensingAnalysisResponse(BaseModel):
     detected_task: str
     selected_models: list[str]
     execution_status: str
+    execution_trace: ExecutionTrace | None = None
     confidence_score: float | None = None
     confidence_status: str = "Awaiting analysis"
     question: str

@@ -9,9 +9,14 @@ import base64
 import os
 import httpx
 from typing import Optional
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Load backend/.env regardless of the process working directory.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen3-vl:7b")
+VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen3-vl:8b")
 REASON_MODEL = os.getenv("OLLAMA_REASON_MODEL", "qwen3:8b")
 
 # Timeout: vision analysis can take longer
@@ -150,26 +155,37 @@ Synthesize the above into a final analytical answer that directly responds to th
     return None
 
 
-async def get_model_status() -> dict:
-    """Return which models are available locally in Ollama."""
-    if not await _ollama_available():
-        return {"ollama": False, "vision_model": None, "reason_model": None}
+def _same_model(installed: str, configured: str) -> bool:
+    # Ollama treats an omitted tag as :latest. Do not accept partial matches.
+    def canonical(name: str) -> str:
+        return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+    return canonical(installed) == canonical(configured)
 
+
+async def get_model_status() -> dict:
+    """Report connectivity and exact configured-model availability, without exposing the URL."""
+    result = {
+        "ollama": False, "configured_vision_model": VISION_MODEL,
+        "configured_reason_model": REASON_MODEL, "vision_model": None,
+        "reason_model": None, "available_models": [], "message": "",
+    }
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.get(f"{OLLAMA_BASE}/api/tags")
-            if r.status_code == 200:
-                models = [m["name"] for m in r.json().get("models", [])]
-                return {
-                    "ollama": True,
-                    "vision_model": VISION_MODEL if any(VISION_MODEL in m for m in models) else None,
-                    "reason_model": REASON_MODEL if any(REASON_MODEL in m for m in models) else None,
-                    "available_models": models,
-                }
-    except Exception:
-        pass
-
-    return {"ollama": True, "vision_model": None, "reason_model": None}
+            response = await client.get(f"{OLLAMA_BASE}/api/tags")
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+                raise ValueError("Invalid Ollama model list")
+            models = [m["name"] for m in payload["models"] if isinstance(m, dict) and isinstance(m.get("name"), str)]
+            result["ollama"] = True
+            result["available_models"] = models
+            result["vision_model"] = VISION_MODEL if any(_same_model(m, VISION_MODEL) for m in models) else None
+            result["reason_model"] = REASON_MODEL if any(_same_model(m, REASON_MODEL) for m in models) else None
+            result["message"] = ("Vision model is available. Run an image query to test inference." if result["vision_model"]
+                                 else f"Configured vision model not found. Run: ollama pull {VISION_MODEL}")
+    except (httpx.HTTPError, ValueError, TypeError):
+        result["message"] = "Cannot reach Ollama from the backend. Start Ollama and check OLLAMA_BASE_URL."
+    return result
 
 
 # ---------------------------------------------------------------------------

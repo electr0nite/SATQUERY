@@ -180,3 +180,118 @@ def test_rgb_thumbnail_preserves_color():
     raw = base64.b64decode(image.thumbnail_b64.split(",", 1)[1])
     pixel = Image.open(io.BytesIO(raw)).getpixel((10, 10))
     assert pixel[1] > 100 and pixel[0] < 50
+
+
+def test_model_status_exact_tag_matching(client, monkeypatch):
+    import httpx
+    import app.services.ollama_service as ollama
+    original_client = httpx.AsyncClient
+    monkeypatch.setattr(ollama, "VISION_MODEL", "vision:8b")
+    monkeypatch.setattr(ollama, "REASON_MODEL", "reason:latest")
+    def handler(request):
+        assert request.url.path == "/api/tags"
+        return httpx.Response(200, json={"models": [{"name": "vision:8b-extra"}, {"name": "reason"}]})
+    monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs))
+    result = client.get("/api/snapshot/status").json()
+    assert result["ollama"] is True
+    assert result["vision_model"] is None
+    assert result["reason_model"] == "reason:latest"
+    assert "ollama pull vision:8b" in result["message"]
+
+
+def test_ollama_success_forwards_question_and_decoded_image(client, monkeypatch):
+    import base64
+    import httpx
+    import app.services.ollama_service as ollama
+    original_client = httpx.AsyncClient
+    seen = []
+    def handler(request):
+        import json
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": ollama.VISION_MODEL}]})
+        if request.url.path == "/api/chat":
+            data = json.loads(request.content)
+            seen.append(data)
+            return httpx.Response(200, json={"message": {"content": "Green areas are visible."}})
+        return httpx.Response(404)
+    monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr("app.routes.rs_analysis.vision_analyze", ollama.vision_analyze)
+    response = client.post("/api/rs/analyze", data={"question": "Describe the terrain", "location": "Odisha"},
+                           files={"image_1": ("test.png", png((30, 130, 20), (900, 600)), "image/png")})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["execution_status"] == "Complete"
+    assert result["execution_trace"]["selected_model"] == ollama.VISION_MODEL
+    assert "test.png" in result["execution_trace"]["input_modality"]
+    assert result["execution_trace"]["latency_ms"] >= 0
+    assert "Describe the terrain" in seen[0]["messages"][1]["content"]
+    sent = Image.open(io.BytesIO(base64.b64decode(seen[0]["messages"][1]["images"][0])))
+    assert sent.size == (900, 600)  # inference uses more than the 400px UI thumbnail
+    assert sent.getpixel((10, 10))[1] > 100
+
+
+def test_missing_model_and_inference_failure_show_diagnostics(client, monkeypatch):
+    import httpx
+    import app.services.ollama_service as ollama
+    original_client = httpx.AsyncClient
+    for installed, expected in [([], "ollama pull"), ([{"name": ollama.VISION_MODEL}], "did not return a usable answer")]:
+        def handler(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": installed})
+            return httpx.Response(500, json={"error": "inference failed"})
+        monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs))
+        monkeypatch.setattr("app.routes.rs_analysis.vision_analyze", ollama.vision_analyze)
+        result = client.post("/api/rs/analyze", data={"question": "describe the image", "location": "Odisha"},
+                             files={"image_1": ("test.png", png(), "image/png")}).json()
+        assert result["execution_status"] == "Unavailable"
+        assert expected in result["answer"]
+        assert "not completed" in result["execution_trace"]["selected_model"]
+        assert "test.png" in result["execution_trace"]["input_modality"]
+
+
+def test_specialist_requests_do_not_call_vision_model(client, monkeypatch):
+    vision = AsyncMock(return_value="Unreliable guessed result")
+    monkeypatch.setattr("app.routes.rs_analysis.vision_analyze", vision)
+    for question in ("calculate NDVI", "vegetation change between 2020 and 2024"):
+        result = client.post("/api/rs/analyze", data={"question": question, "location": "Odisha"},
+                             files={"image_1": ("test.png", png(), "image/png")}).json()
+        assert result["execution_status"] == "Unavailable"
+        assert result["execution_trace"]["selected_model"] == "No model run"
+    vision.assert_not_awaited()
+
+
+def test_multiband_tiff_visual_preview_has_correct_shape():
+    import base64
+    from rasterio.io import MemoryFile
+    data = np.stack([np.full((25, 30), i * 20, dtype=np.uint8) for i in range(1, 6)])
+    with MemoryFile() as mem:
+        with mem.open(driver="GTiff", width=30, height=25, count=5, dtype="uint8") as dst:
+            dst.write(data)
+        raw = mem.read()
+    result = process_uploaded_image(raw, "image.tif")
+    assert result.bands_count == 5
+    img = Image.open(io.BytesIO(base64.b64decode(result.vision_b64.split(",", 1)[1])))
+    assert img.size == (30, 25)
+    assert "band identities are not verified" in " ".join(result.notes)
+
+
+def test_unsupported_request_does_not_capture_or_call_model(client, monkeypatch):
+    capture = AsyncMock()
+    monkeypatch.setattr("app.routes.rs_analysis.satellite_capture_service.capture_place", capture)
+    result = client.post("/api/rs/analyze", data={"question": "NDVI in Odisha", "location": "Odisha"}).json()
+    assert result["execution_status"] == "Unavailable"
+    assert result["execution_trace"]["input_modality"] == "No image provided"
+    capture.assert_not_awaited()
+
+
+def test_ollama_unreachable_status_reports_remedy(client, monkeypatch):
+    import httpx
+    import app.services.ollama_service as ollama
+    original_client = httpx.AsyncClient
+    def handler(request):
+        raise httpx.ConnectError("offline", request=request)
+    monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs))
+    result = client.get("/api/snapshot/status").json()
+    assert result["ollama"] is False
+    assert result["vision_model"] is None
+    assert "Start Ollama" in result["message"]

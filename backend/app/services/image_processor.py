@@ -41,6 +41,7 @@ class ProcessedImageResult:
         crs: str | None = None,
         bounds_latlng: list[float] | None = None,  # [south, north, west, east]
         thumbnail_b64: str | None = None,
+        vision_b64: str | None = None,
         # Genuine computed metrics (None if image lacks required bands)
         ndvi_mean: float | None = None,
         ndvi_min: float | None = None,
@@ -59,6 +60,7 @@ class ProcessedImageResult:
         self.crs = crs
         self.bounds_latlng = bounds_latlng
         self.thumbnail_b64 = thumbnail_b64
+        self.vision_b64 = vision_b64
         self.ndvi_mean = ndvi_mean
         self.ndvi_min = ndvi_min
         self.ndvi_max = ndvi_max
@@ -69,49 +71,33 @@ class ProcessedImageResult:
         self.notes = notes or []
 
 
-def _make_thumbnail_b64(img_array: np.ndarray, max_dim: int = 400) -> str:
-    """Create a base64 JPEG thumbnail from a 2D or 3D numpy array."""
-    try:
-        # Normalize to 0-255 uint8
-        if img_array.ndim == 2:
-            norm = (img_array - img_array.min()) / max(1e-5, (img_array.max() - img_array.min()))
-            pil_img = Image.fromarray((norm * 255).astype(np.uint8))
-        elif img_array.ndim == 3:
-            # Handle channels-first (bands, H, W) vs channels-last (H, W, bands)
-            if img_array.shape[0] in [1, 3, 4] and img_array.shape[0] < img_array.shape[1]:
-                # Channels-first
-                if img_array.shape[0] == 1:
-                    norm = (img_array[0] - img_array[0].min()) / max(1e-5, (img_array[0].max() - img_array[0].min()))
-                    pil_img = Image.fromarray((norm * 255).astype(np.uint8))
-                else:
-                    rgb = img_array[:3]
-                    rgb_norm = np.zeros((rgb.shape[1], rgb.shape[2], 3), dtype=np.uint8)
-                    for c in range(3):
-                        band = rgb[c]
-                        b_min, b_max = band.min(), band.max()
-                        if b_max > b_min:
-                            rgb_norm[:, :, c] = ((band - b_min) / (b_max - b_min) * 255).astype(np.uint8)
-                    pil_img = Image.fromarray(rgb_norm)
-            else:
-                # Channels-last
-                rgb = img_array[:, :, :3]
-                rgb_norm = np.zeros(rgb.shape, dtype=np.uint8)
-                for c in range(rgb.shape[2]):
-                    band = rgb[:, :, c]
-                    b_min, b_max = band.min(), band.max()
-                    if b_max > b_min:
-                        rgb_norm[:, :, c] = ((band - b_min) / (b_max - b_min) * 255).astype(np.uint8)
-                pil_img = Image.fromarray(rgb_norm)
-        else:
-            return ""
+def _encode_preview(image: Image.Image, max_dim: int) -> str:
+    preview = image.convert("RGB")
+    preview.thumbnail((max_dim, max_dim))
+    buffer = io.BytesIO()
+    preview.save(buffer, format="JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
-        pil_img.thumbnail((max_dim, max_dim))
-        buf = io.BytesIO()
-        pil_img.convert("RGB").save(buf, format="JPEG", quality=85)
-        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
-    except Exception as e:
-        print(f"[Thumbnail Error] {e}")
-        return ""
+
+def _raster_preview(data: np.ndarray) -> Image.Image | None:
+    """Render a bands-first raster; channel selection is not sensor validation."""
+    if data.shape[0] == 1:
+        data = np.repeat(data, 3, axis=0)
+    elif data.shape[0] < 3:
+        return None
+    channels = []
+    for band in data[:3]:
+        if band.dtype == np.uint8:
+            channels.append(band)
+        else:
+            values = band.astype(np.float32)
+            finite = np.isfinite(values)
+            if not finite.any():
+                return None
+            lo, hi = np.min(values[finite]), np.max(values[finite])
+            values = np.nan_to_num(values, nan=lo, posinf=hi, neginf=lo)
+            channels.append(np.clip((values - lo) / max(float(hi - lo), 1e-6) * 255, 0, 255).astype(np.uint8))
+    return Image.fromarray(np.stack(channels, axis=-1), "RGB")
 
 
 def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageResult:
@@ -153,7 +139,7 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
                     if width * height > 16_000_000 or bands_count > 32:
                         raise ValueError("Image exceeds the pixel or band limit")
                     # Read bands into float32 array
-                    raster_data = src.read()  # shape: (bands, height, width)
+                    raster_data = src.read(indexes=list(range(1, min(bands_count, 3) + 1)))  # first bands for preview only
 
                     # Compute Genuine Spectral Indices if 4 or more bands (assumed standard B2,B3,B4,B8)
                     ndvi_mean = None
@@ -169,8 +155,10 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
                     # calculating indices or interpreting a single band as SAR.
                     notes.append("Spectral indices and SAR backscatter not calculated: band identities and calibration were not provided.")
 
-                    # Generate base64 preview thumbnail
-                    thumb_b64 = _make_thumbnail_b64(raster_data)
+                    preview = _raster_preview(raster_data)
+                    thumb_b64 = _encode_preview(preview, 400) if preview else None
+                    vision_b64 = _encode_preview(preview, 1400) if preview else None
+                    notes.append("Visual preview uses the first three raster bands as RGB (or repeats one band); band identities are not verified.")
 
                     return ProcessedImageResult(
                         filename=filename,
@@ -181,6 +169,7 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
                         crs=crs_str,
                         bounds_latlng=bounds_latlng,
                         thumbnail_b64=thumb_b64,
+                        vision_b64=vision_b64,
                         ndvi_mean=ndvi_mean,
                         ndvi_min=ndvi_min,
                         ndvi_max=ndvi_max,
@@ -204,13 +193,8 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
         bands_count = len(pil_img.getbands())
         fmt = pil_img.format or ("PNG" if lower_fn.endswith(".png") else "JPEG")
 
-        # Convert to numpy for thumbnail and visible analysis
-        img_np = np.array(pil_img)
-        preview = pil_img.convert("RGB")
-        preview.thumbnail((400, 400))
-        buffer = io.BytesIO()
-        preview.save(buffer, format="JPEG", quality=85)
-        thumb_b64 = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+        thumb_b64 = _encode_preview(pil_img, 400)
+        vision_b64 = _encode_preview(pil_img, 1400)
 
         veg_cover_pct = None
         ndvi_mean = None
@@ -227,6 +211,7 @@ def process_uploaded_image(file_bytes: bytes, filename: str) -> ProcessedImageRe
             crs=None,
             bounds_latlng=None,
             thumbnail_b64=thumb_b64,
+            vision_b64=vision_b64,
             ndvi_mean=ndvi_mean,
             ndvi_min=None,
             ndvi_max=None,
