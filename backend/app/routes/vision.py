@@ -24,7 +24,7 @@ async def ask_snapshot_followup(request: SnapshotDiscussionRequest) -> SnapshotD
     return await vision_discussion_service.discuss_snapshot(request)
 
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from app.services.satellite_capture_service import satellite_capture_service
 
 class CapturePlaceRequest(BaseModel):
@@ -35,9 +35,16 @@ class CaptureBoundsRequest(BaseModel):
     displayName: str = "Satellite Scene"
     lat: float = 20.5937
     lng: float = 78.9629
-    custom_zoom: int | None = None
-    width: int = 800
-    height: int = 600
+    custom_zoom: int | None = Field(default=None, ge=1, le=20)
+    width: int = Field(default=800, ge=64, le=2048)
+    height: int = Field(default=600, ge=64, le=2048)
+
+    @model_validator(mode="after")
+    def valid_bbox(self):
+        south, north, west, east = self.bbox
+        if not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
+            raise ValueError("bbox must be [south, north, west, east] with valid coordinates")
+        return self
 
 @router.post("/capture-place")
 async def capture_satellite_place(request: CapturePlaceRequest) -> dict:

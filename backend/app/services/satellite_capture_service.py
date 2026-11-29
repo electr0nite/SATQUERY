@@ -14,10 +14,9 @@ Calibrated Zoom Scales (as established in SIH Technical Report):
 
 import base64
 import io
-import urllib.parse
-import urllib.request
+import httpx
 from typing import Any
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from app.models.schemas import LocationMetadata
 from app.services.geocoding_service import resolve_location
@@ -57,42 +56,6 @@ def determine_query_zoom_and_delta(query: str) -> tuple[int, float, str]:
     return 15, 0.0150, "overview"
 
 
-def _generate_synthetic_satellite_frame(
-    loc_name: str, lat: float, lng: float, width: int = 800, height: int = 600
-) -> tuple[str, bytes]:
-    """Fallback high-resolution synthetic satellite frame if external tile service is unreachable."""
-    img = Image.new("RGB", (width, height), color=(15, 23, 42))
-    draw = ImageDraw.Draw(img)
-
-    for x in range(0, width, 40):
-        draw.line([(x, 0), (x, height)], fill=(30, 58, 80), width=1)
-    for y in range(0, height, 40):
-        draw.line([(0, y), (width, y)], fill=(30, 58, 80), width=1)
-
-    # Simulated water body
-    draw.ellipse(
-        [width * 0.3, height * 0.25, width * 0.75, height * 0.75],
-        fill=(37, 99, 235),
-        outline=(59, 130, 246),
-        width=2,
-    )
-
-    # Simulated vegetation patch
-    draw.ellipse(
-        [width * 0.15, height * 0.15, width * 0.45, height * 0.6],
-        fill=(22, 101, 52),
-        outline=(34, 197, 94),
-        width=2,
-    )
-
-    # Telemetry banner
-    draw.rectangle([20, 20, width - 20, 80], fill=(15, 23, 42, 220), outline=(74, 222, 128), width=1)
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    raw_bytes = buf.getvalue()
-    data_url = "data:image/png;base64," + base64.b64encode(raw_bytes).decode("utf-8")
-    return data_url, raw_bytes
 
 
 class SatelliteCaptureService:
@@ -112,7 +75,7 @@ class SatelliteCaptureService:
         """
         loc: LocationMetadata = await resolve_location(place_name, query)
         return await self.capture_bounds(
-            bbox=loc.boundingBox,
+            bbox=[],
             displayName=loc.displayName,
             lat=loc.lat,
             lng=loc.lng,
@@ -179,55 +142,24 @@ class SatelliteCaptureService:
         filename = f"{clean_slug}_Zoom{cal_zoom}_{category}.png"
 
         try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "SatQuery-Satellite-Engine/2.0 (Geospatial-Intelligence)"},
-            )
-            with urllib.request.urlopen(req, timeout=9.0) as resp:
-                if resp.status == 200:
-                    img_bytes = resp.read()
-                    if len(img_bytes) > 2000:
-                        b64 = base64.b64encode(img_bytes).decode("utf-8")
-                        data_url = f"data:image/png;base64,{b64}"
-
-                        return {
-                            "success": True,
-                            "filename": filename,
-                            "data_url": data_url,
-                            "raw_bytes": img_bytes,
-                            "width": width,
-                            "height": height,
-                            "format": "PNG",
-                            "bounds": [south, north, west, east],
-                            "lat": lat,
-                            "lng": lng,
-                            "displayName": displayName,
-                            "zoom": cal_zoom,
-                            "category": category,
-                            "analysis_boundary": analysis_boundary,
-                            "source": f"ArcGIS World Imagery (Calibrated Zoom {cal_zoom})",
-                        }
+            async with httpx.AsyncClient(timeout=9.0) as client:
+                resp = await client.get(url, headers={"User-Agent": "SatQuery-Satellite-Engine/2.0"})
+                resp.raise_for_status()
+                img_bytes = resp.content
+                with Image.open(io.BytesIO(img_bytes)) as image:
+                    image.verify()
+                data_url = "data:image/png;base64," + base64.b64encode(img_bytes).decode("utf-8")
+                return {
+                    "success": True, "filename": filename, "data_url": data_url,
+                    "raw_bytes": img_bytes, "width": width, "height": height, "format": "PNG",
+                    "bounds": [south, north, west, east], "lat": lat, "lng": lng,
+                    "displayName": displayName, "zoom": cal_zoom, "category": category,
+                    "analysis_boundary": analysis_boundary, "source": "ArcGIS World Imagery",
+                }
         except Exception as e:
-            print(f"[SatelliteCapture] External fetch note: {e}. Using telemetry frame.")
+            print(f"[SatelliteCapture] External fetch failed: {e}")
 
-        data_url, raw_bytes = _generate_synthetic_satellite_frame(displayName, lat, lng, width, height)
-        return {
-            "success": True,
-            "filename": filename,
-            "data_url": data_url,
-            "raw_bytes": raw_bytes,
-            "width": width,
-            "height": height,
-            "format": "PNG",
-            "bounds": [south, north, west, east],
-            "lat": lat,
-            "lng": lng,
-            "displayName": displayName,
-            "zoom": cal_zoom,
-            "category": category,
-            "analysis_boundary": analysis_boundary,
-            "source": f"SatQuery Telemetry Satellite Frame (Zoom {cal_zoom})",
-        }
+        return {"success": False, "error": "Satellite imagery could not be acquired. Upload an image or retry later."}
 
 
 satellite_capture_service = SatelliteCaptureService()

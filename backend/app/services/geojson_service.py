@@ -43,7 +43,7 @@ def build_dynamic_layers(loc: LocationMetadata, active_layer_names: list[str]) -
     Strictly avoids fabricating synthetic or circular water/vegetation/built-up polygons
     to eliminate disqualifying false positives.
     """
-    boundary_coll = load_cached_boundary(loc.state or loc.regionName)
+    boundary_coll = load_cached_boundary(loc.regionName)
 
     # All data layers remain strictly empty unless derived from real CV or satellite raster datasets
     return LayerCollections(

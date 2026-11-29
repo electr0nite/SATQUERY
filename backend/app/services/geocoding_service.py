@@ -4,6 +4,7 @@ import re
 from typing import Any
 from dotenv import load_dotenv
 import httpx
+from fastapi import HTTPException
 from app.models.schemas import LocationMetadata
 
 load_dotenv()
@@ -318,6 +319,7 @@ async def resolve_location(location_name: str, question_context: str = "") -> Lo
         if mappls_result:
             GEOCODE_CACHE[cache_key] = mappls_result
             return mappls_result
+        raise HTTPException(status_code=404, detail=f"Could not resolve location '{location_name}'. Select a known place or retry when geocoding is available.")
 
     # Priority 3: Fallback
     national = _build_loc_from_data(INDIA_REGIONS["india"])

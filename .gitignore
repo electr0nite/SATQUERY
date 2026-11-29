@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 backend/venv/
+.venv/
 venv/
 env/
 __pycache__/

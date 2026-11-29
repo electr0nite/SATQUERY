@@ -43,21 +43,16 @@ async def vision_analyze(
         return None
 
     system_prompt = (
-        "You are Qwen3-VL, a satellite Earth Observation vision specialist. "
-        "Analyze the provided satellite or aerial map snapshot with precision. "
-        "Describe all visible terrain features: water bodies, vegetation patches, "
-        "bare soil, built-up structures, roads, agricultural fields, and land transitions. "
-        "Be specific about spatial extent, boundary sharpness, color/texture patterns, "
-        "and any visible environmental anomalies. Focus on India-relevant geography."
+        "You are an assistant describing an image. Answer only from visible evidence. "
+        "State uncertainty and limitations; do not invent objects, counts, locations, "
+        "sensor information, spectral indices, historical changes, or validation. "
+        "The image may be a map screenshot with labels or missing tiles."
     )
-
     user_prompt = (
-        f"Satellite snapshot location: {location_name}\n"
+        f"Location supplied by user: {location_name}\n"
         f"User query: {query}\n"
-        + (f"Spectral context: {spectral_context}\n" if spectral_context else "")
-        + "\nAnalyze this satellite image in detail. What terrain features, land cover types, "
-        "water bodies, vegetation patterns, and human infrastructure do you observe? "
-        "How does the visual evidence relate to the user's query?"
+        + (f"Context supplied by user (not independently verified): {spectral_context}\n" if spectral_context else "")
+        + "Describe only what you can reasonably see and explain any uncertainty."
     )
 
     # Build request payload — Ollama chat API with image

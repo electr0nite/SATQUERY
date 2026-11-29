@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from app.models.schemas import (
     BigEarthNetPatchDetail,
     BigEarthNetPatchSummary,
@@ -15,12 +15,12 @@ async def get_stats() -> BigEarthNetStats:
 
 
 @router.get("/patches", response_model=list[BigEarthNetPatchSummary])
-async def get_patches(country: str | None = None, limit: int = 20) -> list[BigEarthNetPatchSummary]:
+async def get_patches(country: str | None = None, limit: int = Query(default=20, ge=1, le=100)) -> list[BigEarthNetPatchSummary]:
     return bigearthnet_service.get_sample_patches(country=country, limit=limit)
 
 
 @router.get("/search", response_model=list[BigEarthNetPatchSummary])
-async def search_patches(q: str, country: str | None = None, limit: int = 10) -> list[BigEarthNetPatchSummary]:
+async def search_patches(q: str, country: str | None = None, limit: int = Query(default=10, ge=1, le=100)) -> list[BigEarthNetPatchSummary]:
     return bigearthnet_service.search_patches(query_text=q, country=country, limit=limit)
 
 
